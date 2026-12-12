@@ -1,16 +1,16 @@
 """Krishi AI (no API key): FastAPI server for the rule-based multi-agent advisor."""
 from pathlib import Path
+from typing import Any
 import io
 import json
 
 import numpy as np
 import onnxruntime as ort
 from PIL import Image, UnidentifiedImageError
-from fastapi import File, UploadFile
-
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, ConfigDict, Field
 
 from krishi.agents import (AGENTS, agent_season_month, agent_veg, calc, coordinate_chat,
                            coordinate_diagnose, coordinate_plan, now_dhaka)
@@ -102,18 +102,120 @@ def tomato_solution(label: str, confidence: float) -> dict:
     }
 
 
-app = FastAPI(title="Krishi AI", docs_url=None, redoc_url=None)
+class ChatRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="allow",
+        json_schema_extra={"example": {"q": "টমেটো গাছের পাতা কুঁকড়ে যাচ্ছে"}},
+    )
+    q: str = Field(default="", description="Farming question in Bengali or English")
 
 
-async def body(request: Request) -> dict:
-    try:
-        data = await request.json()
-        return data if isinstance(data, dict) else {}
-    except Exception:
-        return {}
+class DiagnoseInfo(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    district: str = Field(default="", description="District name (e.g. বগুড়া)")
+    chem: str = Field(default="", description="Recent fertilizer or pesticide applied")
 
 
-@app.get("/api/meta")
+class DiagnoseRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="allow",
+        json_schema_extra={
+            "example": {
+                "crop": "okra",
+                "tags": ["leaf_vein_yellow", "insects_white_fly"],
+                "spread": "some",
+                "info": {"district": "বগুড়া", "chem": "৫ দিন আগে ইউরিয়া"},
+            }
+        },
+    )
+    crop: str = Field(default="", description="Crop ID from /api/meta (e.g. tomato, okra)")
+    tags: list[str] = Field(default_factory=list, description="Symptom IDs from /api/meta")
+    spread: str = Field(default="", description="Affected spread: few, some, or most")
+    info: DiagnoseInfo | dict[str, Any] = Field(default_factory=DiagnoseInfo)
+
+
+class PlanRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="allow",
+        json_schema_extra={
+            "example": {
+                "loc": "যশোর, ঝিকরগাছা",
+                "land": "৩৩",
+                "unit": "শতাংশ (ডেসিমাল)",
+                "budget": "৪০,০০০",
+                "soil": "দোআঁশ",
+                "ph": "৬.২",
+                "water": "পর্যাপ্ত",
+                "irr": "অগভীর নলকূপ (শ্যালো মেশিন)",
+                "crops": "টমেটো, ফুলকপি, লাউ",
+                "exp": "২–৫ বছর",
+                "season": "রবি (শীতকাল)",
+                "goal": "বাণিজ্যিক বিক্রি",
+            }
+        },
+    )
+    loc: str | None = Field(default=None, description="District and upazila")
+    land: str | int | float | None = Field(default=None, description="Land area")
+    unit: str | None = Field(default=None, description="Land unit from /api/meta")
+    budget: str | int | float | None = Field(default=None, description="Budget in BDT")
+    soil: str | None = Field(default=None, description="Soil type from /api/meta")
+    ph: str | int | float | None = Field(default=None, description="Soil pH (optional)")
+    water: str | None = Field(default=None, description="Water availability")
+    irr: str | None = Field(default=None, description="Irrigation method")
+    crops: str | None = Field(default=None, description="Preferred crops")
+    exp: str | None = Field(default=None, description="Farming experience")
+    season: str | None = Field(default=None, description="Season name")
+    goal: str | None = Field(default=None, description="Farming goal")
+
+
+class CalcRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="allow",
+        populate_by_name=True,
+        json_schema_extra={
+            "example": {
+                "land": "৩৩",
+                "unit": "শতাংশ (ডেসিমাল)",
+                "seed": "৩০০০",
+                "prep": "৪০০০",
+                "org": "৩০০০",
+                "chemf": "৫০০০",
+                "irr": "৪০০০",
+                "labour": "১২০০০",
+                "prot": "২০০০",
+                "harvest": "৩০০০",
+                "other": "১০০০",
+                "yield": "৩০০০",
+                "price": "২৫",
+            }
+        },
+    )
+    land: str | int | float | None = Field(default=None, description="Land area")
+    unit: str | None = Field(default=None, description="Land unit")
+    seed: str | int | float | None = Field(default=None, description="Seed or seedling cost (BDT)")
+    prep: str | int | float | None = Field(default=None, description="Land preparation cost (BDT)")
+    org: str | int | float | None = Field(default=None, description="Organic fertilizer cost (BDT)")
+    chemf: str | int | float | None = Field(default=None, description="Chemical fertilizer cost (BDT)")
+    irr: str | int | float | None = Field(default=None, description="Irrigation cost (BDT)")
+    labour: str | int | float | None = Field(default=None, description="Labour cost (BDT)")
+    prot: str | int | float | None = Field(default=None, description="Pest/disease protection cost (BDT)")
+    harvest: str | int | float | None = Field(default=None, description="Harvest and transport cost (BDT)")
+    other: str | int | float | None = Field(default=None, description="Packaging and other costs (BDT)")
+    expected_yield: str | int | float | None = Field(default=None, alias="yield", description="Expected total yield (kg)")
+    price: str | int | float | None = Field(default=None, description="Expected selling price per kg (BDT)")
+
+
+app = FastAPI(
+    title="Krishi AI",
+    description="Bengali rule-based farming advisory API and ONNX tomato-leaf disease classifier.",
+    version="1.0.0",
+    docs_url="/docs",
+    redoc_url="/redoc",
+    openapi_url="/openapi.json",
+)
+
+
+@app.get("/api/meta", tags=["Metadata"], summary="Get crops, symptoms, agents, seasons, and soil metadata")
 async def meta():
     return {
         "agents": [{"id": k, "bn": v[0], "en": v[1]} for k, v in AGENTS.items()],
@@ -127,49 +229,47 @@ async def meta():
     }
 
 
-@app.post("/api/chat")
-async def chat(request: Request):
-    q = str((await body(request)).get("q", "")).strip()[:1000]
+@app.post("/api/chat", tags=["Advisory"], summary="Ask a farming question")
+async def chat(payload: ChatRequest):
+    q = str(payload.q or "").strip()[:1000]
     if not q:
         raise HTTPException(400, "empty question")
     return coordinate_chat(q)
 
 
-@app.post("/api/diagnose")
-async def diagnose(request: Request):
-    d = await body(request)
-    tags = d.get("tags") if isinstance(d.get("tags"), list) else []
-    info = d.get("info") if isinstance(d.get("info"), dict) else {}
-    return coordinate_diagnose(str(d.get("crop", "")), [str(t) for t in tags][:30], str(d.get("spread", "")), info)
+@app.post("/api/diagnose", tags=["Diagnosis"], summary="Diagnose crop diseases or pests by symptoms")
+async def diagnose(payload: DiagnoseRequest):
+    info = payload.info.model_dump() if isinstance(payload.info, BaseModel) else (payload.info if isinstance(payload.info, dict) else {})
+    return coordinate_diagnose(str(payload.crop or ""), [str(t) for t in payload.tags][:30], str(payload.spread or ""), info)
 
 
-@app.post("/api/plan")
-async def plan(request: Request):
-    d = await body(request)
+@app.post("/api/plan", tags=["Planning"], summary="Generate a smart farming plan")
+async def plan(payload: PlanRequest):
+    d = payload.model_dump(exclude_unset=True, exclude_none=True)
     return coordinate_plan({k: str(v)[:300] for k, v in d.items()})
 
 
-@app.post("/api/calc")
-async def cost(request: Request):
-    d = await body(request)
+@app.post("/api/calc", tags=["Planning"], summary="Calculate farming cost, revenue, profit, and break-even price")
+async def cost(payload: CalcRequest):
+    d = payload.model_dump(by_alias=True, exclude_unset=True, exclude_none=True)
     return calc({k: str(v)[:50] for k, v in d.items()})
 
 
-@app.get("/api/crop/{crop_id}")
+@app.get("/api/crop/{crop_id}", tags=["Knowledge Base"], summary="Get cultivation guide for a crop")
 async def crop(crop_id: str):
     if crop_id not in VEG:
         raise HTTPException(404, "unknown crop")
     return {"answer": agent_veg(crop_id), "agents": ["coord", "veg", "season", "pest", "disease"]}
 
 
-@app.get("/api/month/{m}")
+@app.get("/api/month/{m}", tags=["Knowledge Base"], summary="Get recommended crops for a calendar month (1-12)")
 async def month(m: int):
     if not 1 <= m <= 12:
         raise HTTPException(404, "bad month")
     return {"answer": agent_season_month(m), "agents": ["coord", "season", "veg"]}
 
 
-@app.post("/api/tomato/predict")
+@app.post("/api/tomato/predict", tags=["Tomato Vision"], summary="Predict tomato leaf disease from an uploaded image")
 async def tomato_predict(file: UploadFile = File(...)):
     data = await file.read()
     if not data:
@@ -194,12 +294,12 @@ async def tomato_predict(file: UploadFile = File(...)):
     }
 
 
-@app.get("/healthz")
+@app.get("/healthz", tags=["System"], summary="Health check")
 async def healthz():
     return PlainTextResponse("ok")
 
 
-@app.get("/")
+@app.get("/", include_in_schema=False)
 async def index():
     return FileResponse(STATIC / "index.html")
 
