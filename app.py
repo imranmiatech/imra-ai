@@ -3,11 +3,13 @@ from pathlib import Path
 from typing import Any
 import io
 import json
+import os
 
 import numpy as np
 import onnxruntime as ort
 from PIL import Image, UnidentifiedImageError
 from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
@@ -205,6 +207,15 @@ class CalcRequest(BaseModel):
     price: str | int | float | None = Field(default=None, description="Expected selling price per kg (BDT)")
 
 
+DEFAULT_CORS_ORIGINS = [
+    "https://www.krisikunjo.shop",
+    "https://krisikunjo.shop",
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+]
+_extra_cors_origins = [o.strip().rstrip("/") for o in os.getenv("CORS_ORIGINS", "").split(",") if o.strip()]
+CORS_ORIGINS = list(dict.fromkeys(DEFAULT_CORS_ORIGINS + _extra_cors_origins))
+
 app = FastAPI(
     title="Krishi AI",
     description="Bengali rule-based farming advisory API and ONNX tomato-leaf disease classifier.",
@@ -212,6 +223,14 @@ app = FastAPI(
     docs_url="/docs",
     redoc_url="/redoc",
     openapi_url="/openapi.json",
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=CORS_ORIGINS,
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
 )
 
 
